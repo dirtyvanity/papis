@@ -8,7 +8,7 @@ import pytest
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from papis.testing import TemporaryConfiguration
+    from papis.testing import TemporaryConfiguration, TemporaryLibrary
 
 
 def test_bibtex_attachments(tmp_config: TemporaryConfiguration, tmp_path: Path) -> None:
@@ -67,6 +67,68 @@ def test_bibtex_attachment_scope(tmp_config: TemporaryConfiguration,
         matched.fetch()
         assert matched.ctx.data["title"] == "Demo"
         assert matched.ctx.files == []
+
+
+@pytest.mark.parametrize(("field", "move"), [
+    ("Full Text:files/Part 1: notes.txt:text/plain", False),
+    ("PDF:C:notes.txt:text/plain", False),
+    ("alias.txt", False),
+    ("Full Text:files/paper.txt:text/plain", True),
+])
+def test_bibtex_attachment_move(tmp_library: TemporaryLibrary,
+                                tmp_path: Path,
+                                field: str,
+                                move: bool) -> None:
+    import os
+    from pathlib import Path
+
+    import papis.database
+    from papis.commands.add import cli
+    from papis.importer.bibtex import BibTeXImporter
+    from papis.testing import PapisRunner
+
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(b"unrelated")
+    folder = tmp_path / "files"
+    folder.mkdir()
+    paper = folder / "paper.txt"
+    if "Part 1:" in field:
+        if os.name == "nt":
+            pytest.skip("Colons are not valid in Windows filenames")
+        paper = folder / "Part 1: notes.txt"
+    paper.write_bytes(b"intended")
+
+    alias = tmp_path / "alias.txt"
+    if field == alias.name:
+        try:
+            alias.symlink_to(notes)
+        except OSError as exc:
+            pytest.skip(f"Cannot create a symlink: {exc}")
+
+    bib = tmp_path / "library.bib"
+    bib.write_text("@article{demo, title={Demo}, author={Tester}, file={"
+                   + field + "}}")
+    importer = BibTeXImporter.match(str(bib))
+    assert importer is not None
+    importer.fetch()
+    result = PapisRunner().invoke(
+        cli, ["--batch", "--move", "--from", "bibtex", str(bib)])
+    assert result.exit_code == 0, result.output
+    assert notes.read_bytes() == b"unrelated"
+    if field == alias.name:
+        assert alias.is_symlink()
+        assert alias.read_bytes() == b"unrelated"
+
+    doc, = papis.database.get().query_dict({"title": "Demo"})
+    if move:
+        assert importer.ctx.files == [str(paper)]
+        assert not paper.exists()
+        copied, = doc.get_files()
+        assert Path(copied).read_bytes() == b"intended"
+    else:
+        assert importer.ctx.files == []
+        assert paper.read_bytes() == b"intended"
+        assert doc.get_files() == []
 
 
 def test_context(tmp_config: TemporaryConfiguration) -> None:

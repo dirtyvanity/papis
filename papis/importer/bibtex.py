@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from papis.importer import Importer
 
@@ -90,19 +90,27 @@ class BibTeXImporter(Importer):
             return
 
         root = Path(self.uri).resolve().parent
-        for entry in field.split(";"):
-            # Zotero exports "description:path:media type", but a plain
-            # relative path is also common. Descriptions can contain colons.
-            parts = entry.rsplit(":", 2)
+        for raw_entry in field.split(";"):
+            # Only accept a plain path or an unambiguous Zotero triple.
+            # Guessing at extra colons can redirect --move to another file.
+            entry = raw_entry.strip()
+            if PureWindowsPath(entry).drive:
+                continue
+            parts = entry.split(":")
+            if len(parts) not in {1, 3}:
+                continue
             path = (parts[1] if len(parts) == 3 else entry).strip()
-            if not path or Path(path).anchor or ".." in Path(path).parts:
+            relative = Path(path)
+            if not path or relative.anchor or ".." in relative.parts:
                 continue
 
+            # Never pass a symlink target to the code that removes originals.
+            attachment = root / relative
             try:
-                attachment = (root / path).resolve(strict=True)
+                if attachment.resolve(strict=True) != attachment:
+                    continue
             except (OSError, RuntimeError, ValueError):
                 continue
 
-            if (attachment.is_relative_to(root) and attachment.is_file()
-                    and str(attachment) not in self.ctx.files):
+            if attachment.is_file() and str(attachment) not in self.ctx.files:
                 self.ctx.files.append(str(attachment))
