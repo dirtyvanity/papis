@@ -6,7 +6,67 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from papis.testing import TemporaryConfiguration
+
+
+def test_bibtex_attachments(tmp_config: TemporaryConfiguration, tmp_path: Path) -> None:
+    from papis.importer import fetch_importers
+    from papis.importer.bibtex import BibTeXImporter
+
+    folder = tmp_path / "files" / "42"
+    folder.mkdir(parents=True)
+    pdf = folder / "A paper.pdf"
+    pdf.touch()
+    note = folder / "note.txt"
+    note.touch()
+    bib = tmp_path / "library.bib"
+    bib.write_text(
+        "@article{demo, title={Demo}, "
+        "file={Full Text:files/42/A paper.pdf:application/pdf;"
+        "files/42/note.txt;PDF:files/42/A paper.pdf:application/pdf;"
+        "missing.pdf}}")
+
+    importer = BibTeXImporter.match(str(bib))
+    assert importer is not None
+    importer.fetch()
+    assert importer.ctx.data["title"] == "Demo"
+    assert importer.ctx.files == [str(pdf), str(note)]
+
+    metadata = BibTeXImporter(str(bib))
+    fetch_importers([metadata], download_files=False)
+    assert metadata.ctx.files == []
+
+
+def test_bibtex_attachment_scope(tmp_config: TemporaryConfiguration,
+                                 tmp_path: Path,
+                                 monkeypatch: pytest.MonkeyPatch) -> None:
+    from papis.importer.bibtex import BibTeXImporter
+
+    folder = tmp_path / "export"
+    folder.mkdir()
+    outside = tmp_path / "outside.pdf"
+    outside.touch()
+    bib = folder / "library.bib"
+    bib.write_text(
+        f"@article{{demo, title={{Demo}}, file={{../outside.pdf;{outside}}}}}")
+    importer = BibTeXImporter(str(bib))
+    importer.fetch()
+    assert importer.ctx.files == []
+
+    (folder / "paper.pdf").touch()
+    source = "@article{demo, title={Demo}, file={paper.pdf}}"
+    bib.write_text(source)
+    monkeypatch.chdir(folder)
+    monkeypatch.setattr("papis.downloaders.download_document",
+                        lambda *args, **kwargs: str(bib))
+    for uri in (source, "https://example.org/library.bib"):
+        matched = BibTeXImporter.match(uri)
+        assert matched is not None
+        matched.fetch()
+        assert matched.ctx.data["title"] == "Demo"
+        assert matched.ctx.files == []
 
 
 def test_context(tmp_config: TemporaryConfiguration) -> None:

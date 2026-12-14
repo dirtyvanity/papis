@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from pathlib import Path
+
 from papis.importer import Importer
 
 
@@ -13,6 +16,7 @@ class BibTeXImporter(Importer):
 
     def __init__(self, uri: str) -> None:
         super().__init__(name="bibtex", uri=uri)
+        self._local_export = os.path.isfile(uri)
 
     @classmethod
     def match(cls, uri: str) -> BibTeXImporter | None:
@@ -21,7 +25,8 @@ class BibTeXImporter(Importer):
 
         # NOTE: we have no particular way of knowing if a remote file is a BibTeX
         # file, so we just download it and try to parse it.
-        if is_remote_file(uri):
+        remote = is_remote_file(uri)
+        if remote:
             filename = download_document(uri, expected_document_extension="bib")
             if filename is None:
                 return None
@@ -37,7 +42,14 @@ class BibTeXImporter(Importer):
         except Exception:
             return None
 
-        return BibTeXImporter(filename) if result else None
+        if not result:
+            return None
+
+        importer = cls(filename)
+        # A downloaded bibliography must not access files beside the download.
+        if remote:
+            importer._local_export = False
+        return importer
 
     def fetch_data(self) -> None:
         self.logger.info("Reading input file or string: '%s'.", self.uri)
@@ -69,5 +81,28 @@ class BibTeXImporter(Importer):
                 "The BibTeX file contains %d entries. Picking the first one!",
                 len(bib_data))
 
-        # TODO: check if the data has any "file" entries and load those too?
         self.ctx.data = bib_data[0]
+
+    def fetch_files(self) -> None:
+        """Collect attachments relative to a local BibTeX export."""
+        field = self.ctx.data.get("file")
+        if not self._local_export or not isinstance(field, str):
+            return
+
+        root = Path(self.uri).resolve().parent
+        for entry in field.split(";"):
+            # Zotero exports "description:path:media type", but a plain
+            # relative path is also common. Descriptions can contain colons.
+            parts = entry.rsplit(":", 2)
+            path = (parts[1] if len(parts) == 3 else entry).strip()
+            if not path or Path(path).anchor or ".." in Path(path).parts:
+                continue
+
+            try:
+                attachment = (root / path).resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                continue
+
+            if (attachment.is_relative_to(root) and attachment.is_file()
+                    and str(attachment) not in self.ctx.files):
+                self.ctx.files.append(str(attachment))
